@@ -176,12 +176,26 @@ export const splitPage = (lines) => {
 // space or ends the line: body text can open with 第一章的名字… or an
 // author's 第二章3k字送上~. Some sites prefix paid chapters with a symbol
 // (🍎 第77章 …); that is stripped. Volume lines (第二卷 …) are dropped.
+//
+// A file with no 第…章 heading at all uses bare numbers instead (001：标题 /
+// 001: 标题 / 001 标题; jpxs123 book tongren/12816): digits at the very start
+// of an unindented line, then a colon or whitespace. Those count only while
+// they go upward (the first one, a restart at 1, or at most NUMERIC_MAX_STEP
+// past the last), so a body line opening with a year can't split a chapter.
 // Rules from the translation pipeline's queue_flat_text.py.
 const BOOK_NUM = '0-9０-９零〇一二三四五六七八九十百千万萬两兩';
 const TEXT_CHAPTER_RE = new RegExp(`^第\\s*[${BOOK_NUM}]{1,12}\\s*章`);
 const TEXT_VOLUME_RE = new RegExp(`^第\\s*[${BOOK_NUM}]{1,12}\\s*卷`);
 const LEAD_MARKER_RE = /^[\s　]*[\p{S}‍︎️]+/u;
 const INDENT_RE = /^[\s　]/;
+const NUMERIC_CHAPTER_RE = /^([0-9０-９]{1,4})(?:[ \t　]+|\s*[:：]\s*)(.*?)\s*$/;
+const NUMERIC_MAX_STEP = 10;
+const asciiDigits = (s) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+// The number of a bare numbered heading line, or null.
+export const numericHeadingNumber = (line) => {
+  const m = (line || '').match(NUMERIC_CHAPTER_RE);
+  return m ? parseInt(asciiDigits(m[1]), 10) : null;
+};
 
 // 'chapter' | 'volume' | null for one raw line of such a file.
 const stripMarker = (raw) => {
@@ -198,22 +212,35 @@ export const textLineKind = (raw) => {
   return 'chapter';
 };
 
-// Text -> { intro, chapters: [{ title, text }] } in file order. Lines are
-// trimmed and blank ones dropped, as the reader pages are captured. The
-// intro is what follows 簡介： (else everything before the first chapter but
-// the title and 作者 lines).
+// Text -> { intro, chapters: [{ title, text, number? }] } in file order
+// (`number` only on bare numbered headings, whose title parseChapterNumber
+// can't read). Lines are trimmed and blank ones dropped, as the reader pages
+// are captured. The intro is what follows 簡介： (else everything before the
+// first chapter but the title and 作者 lines).
 export const parseBookText = (text) => {
   const lines = (text || '').replace(/^﻿/, '').split(/\r?\n/);
+  // Heading style: 第…章 wherever the file has any, else bare numbers.
+  const numeric = !lines.some((raw) => textLineKind(raw) === 'chapter' && TEXT_CHAPTER_RE.test(stripMarker(raw).trim()));
   const front = [];
   const chapters = [];
   let cur = null;
+  let prevNum = null;
   for (const raw of lines) {
     const kind = textLineKind(raw);
-    if (kind === 'volume') { cur = null; continue; }
+    if (kind === 'volume') { cur = null; prevNum = null; continue; }
     if (kind === 'chapter') {
       cur = { title: stripMarker(raw).trim(), lines: [] };
       chapters.push(cur);
       continue;
+    }
+    if (numeric) {
+      const num = numericHeadingNumber(raw);
+      if (num != null && (prevNum == null || num === 1 || (num > prevNum && num <= prevNum + NUMERIC_MAX_STEP))) {
+        cur = { title: raw.trim(), number: num, lines: [] };
+        chapters.push(cur);
+        prevNum = num;
+        continue;
+      }
     }
     const t = raw.trim();
     if (!t) continue;
@@ -231,7 +258,7 @@ export const parseBookText = (text) => {
   }
   return {
     intro: intro.join('\n'),
-    chapters: chapters.map((c) => ({ title: c.title, text: c.lines.join('\n') })),
+    chapters: chapters.map((c) => ({ title: c.title, text: c.lines.join('\n'), ...(c.number != null ? { number: c.number } : {}) })),
   };
 };
 
@@ -259,6 +286,7 @@ export const parseBookText = (text) => {
 const flat = (s) => (s || '').replace(/\s+/g, '');
 const titleStem = (title) => (title || '')
   .replace(/^第\s*[0-9０-９零〇一二三四五六七八九十百千万萬两兩]+\s*[章节節回]/, '')
+  .replace(NUMERIC_CHAPTER_RE, '$2')
   .replace(/[\p{P}\p{S}\s]+/gu, '');
 // Share of 6-character pieces two texts have in common (Jaccard), 0..1.
 const shingles = (s) => { const set = new Set(); for (let i = 0; i + 6 <= s.length; i++) set.add(s.slice(i, i + 6)); return set; };
@@ -272,7 +300,7 @@ const similarity = (a, b) => {
 const NEAR = 15; // how far apart (in file order) a repeat is looked for
 export const numberBookChapters = (parsed) => {
   const repairs = [];
-  let src = parsed.map((c) => ({ ...c, number: parseChapterNumber(c.title) }));
+  let src = parsed.map((c) => ({ ...c, number: Number.isFinite(c.number) ? c.number : parseChapterNumber(c.title) }));
 
   // 1. Stubs.
   src = src.filter((c, i) => {
@@ -345,7 +373,8 @@ export const numberBookChapters = (parsed) => {
     const hi = nextRun(i)?.number;
     if (hi === lo + 2) {
       const n = lo + 1;
-      const title = c.title.replace(/第\s*[0-9０-９零〇一二三四五六七八九十百千万萬两兩]+\s*([章节節回])/, `第${n}$1`);
+      const title = c.title.replace(/第\s*[0-9０-９零〇一二三四五六七八九十百千万萬两兩]+\s*([章节節回])/, `第${n}$1`)
+        .replace(/^[0-9０-９]{1,4}(?=[\s:：])/, (d) => String(n).padStart(d.length, '0'));
       repairs.push(`out of order: "${c.title}" renumbered as 第${n}章`);
       out.push({ number: n, title, text: c.text });
     } else {

@@ -167,7 +167,9 @@ export async function bookRecords(ctx, { url, fromChapter, fromUrl }) {
     start = b.chapters.findIndex((c) => c.number >= from);
     if (start < 0) throw new Error(`chapter ${from} not found (the book's last chapter is lower)`);
   }
-  const recs = b.chapters.slice(start).map((c) => ({ title: c.title, text: c.text, url: pagedChapterUrl(b.bookUrl, c.number) }));
+  // `number` goes along because a bare numbered title (001：标题) has no 第N章
+  // for the runner to read it from.
+  const recs = b.chapters.slice(start).map((c) => ({ title: c.title, number: c.number, text: c.text, url: pagedChapterUrl(b.bookUrl, c.number) }));
   // The contract clients rely on: the batch starts at the asked chapter and
   // no url repeats. Fail the job rather than return another range.
   const n0 = chapterFromUrl(recs[0].url);

@@ -315,6 +315,58 @@ test('book text: headings, prose guards, markers, volumes, intro', async () => {
   assert.equal(parseBookText('書名\n作者：x\n一段。\n第1章 a\n　　b').intro, '一段。');
 });
 
+test('book text: bare numbered headings when the file has no 第…章', async () => {
+  const { parseBookText, numberBookChapters } = await import('../src/sites/common.js');
+  const text = [
+    '1996，在東京', // the title: not "1996 ..." / "1996：..."
+    '作者：某人',
+    '簡介：',
+    '　　簡介正文。',
+    '',
+    '001：1996，你的名字',
+    '　　1996年，東京。',
+    '　　002：縮進的不算。',
+    '002: 編輯',
+    '　　二。',
+    '1996 年的事。', // not in sequence: prose
+    '004 跳一號',
+    '　　四。',
+    '００５：全形',
+    '　　五。',
+  ].join('\n');
+  const b = parseBookText(text);
+  assert.equal(b.intro, '簡介正文。');
+  assert.deepEqual(b.chapters.map((c) => [c.number, c.title]), [[1, '001：1996，你的名字'], [2, '002: 編輯'], [4, '004 跳一號'], [5, '００５：全形']]);
+  assert.equal(b.chapters[0].text, '1996年，東京。\n002：縮進的不算。');
+  assert.equal(b.chapters[1].text, '二。\n1996 年的事。');
+  assert.deepEqual(numberBookChapters(b.chapters).chapters.map((c) => c.number), [1, 2, 4, 5]);
+  // A file with 第…章 headings never reads bare numbers as headings.
+  const mixed = parseBookText('書\n第1章 一\n　　一。\n002：不是標題\n　　二。');
+  assert.deepEqual(mixed.chapters.map((c) => c.title), ['第1章 一']);
+  assert.equal(mixed.chapters[0].number, undefined);
+});
+
+test('jpxs123: a txt with bare numbered headings', async () => {
+  const jp = await import('../src/sites/jpxs123.js');
+  const txt = ['書', '作者：x', '簡介：', '簡介正文。', '001：一', '　　一。', '002：二', '　　二。', '004：四', '　　四。'].join('\n');
+  const meta = {};
+  const ctx = {
+    meta, settings: { delayMs: 0 }, sleep: async () => {}, goto: async () => {},
+    setMeta: (p) => Object.assign(meta, p),
+    call: async (name) => {
+      if (name === 'bookInfo') return { title: '數字書(1-4)', author: 'x', date: '2026-01-02', txtHref: 'https://www.jpxs123.com/txt/1-10-0.html' };
+      if (name === 'downloadHref') return 'https://www.jpxs123.com/e/DownSys/doaction.php?id=10';
+      if (name === 'fetchText') return { text: txt };
+      throw new Error(name);
+    },
+  };
+  const url = 'https://www.jpxs123.com/tongren/10.html';
+  const toc = await jp.readToc(ctx, { url });
+  assert.deepEqual(toc.chapters.map((c) => c.title), ['001：一', '002：二', '第3章', '004：四']);
+  const recs = await jp.bookRecords(ctx, { url, fromUrl: toc.chapters[2].url });
+  assert.deepEqual(recs.map((r) => [r.number, r.title, r.url]), [[4, '004：四', `${url}?chapter=4`]]);
+});
+
 test('book text cache: reused while fresh and unchanged', async () => {
   const { cachedBookText } = await import('../src/booktext.js');
   let downloads = 0;
