@@ -70,6 +70,10 @@ globalThis.__scrInvoke = async ({ name, arg }) => {
       const m = textOf(document.querySelector('h2.catalog .sub-text-r')).match(/共\s*(\d+)\s*章/);
       return m ? parseInt(m[1], 10) : null;
     },
+    // Items in the full list, volume labels included: what 共N章 counts.
+    tocItemCount() {
+      return document.querySelectorAll('.clist ul.u-chapter > li').length;
+    },
     // The full list (.cfirst above it is the latest-10 teaser, newest first).
     tocEntries() {
       return [...document.querySelectorAll('.clist ul.u-chapter a[href]')]
