@@ -11,6 +11,9 @@
 //                            list's volume labels too (<li>正文</li>, no link).
 //   /read/<book>/p<n>.html   reader page
 //   /read/<book>/end.html    where 下一章 points on the last chapter
+//   /book/<title>            the same book page under its title (the site's
+//                            own links use it); <link rel=canonical> there
+//                            names /read/<book>/, which is where jobs go.
 //
 // A cold session first gets a "正在验证浏览器" page that JS-redirects to
 // ?challenge=<token> and back to the page; common.isChallenged waits it out.
@@ -23,7 +26,16 @@ export const hosts = ['ixdzs8.com', 'ixdzs.tw', 'ixdzs.hk'];
 export const onePagePerChapter = false;
 export const defaults = { delayMs: 3000 };
 export const match = (u) => /(^|\.)(ixdzs8\.com|ixdzs\.tw|ixdzs\.hk)$/i.test(u.hostname);
-export const bookId = (u) => (u.pathname.match(/^\/read\/(\d+)(?:\/|$)/) || [])[1] || null;
+const numericId = (u) => (u.pathname.match(/^\/read\/(\d+)(?:\/|$)/) || [])[1] || null;
+// The title of a /book/<title> URL, decoded.
+const aliasTitle = (u) => {
+  const m = u.pathname.match(/^\/book\/([^/]+)\/?$/);
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+};
+// For a /book/<title> URL this is the title: the number is only on the page
+// (readToc reports it as the result's book).
+export const bookId = (u) => numericId(u) || aliasTitle(u);
 const isChapterUrl = (href) => {
   try { return CHAPTER_PATH_RE.test(new URL(href).pathname); } catch { return false; }
 };
@@ -83,6 +95,10 @@ export function makeSite(common) {
         author: textOf(document.querySelector('.novel .n-text a.bauthor')),
       };
     },
+    canonicalHref() {
+      const l = document.querySelector('link[rel="canonical"][href]');
+      return l ? l.href : null;
+    },
     nextChapterHref() {
       const a = document.querySelector('.chapter-act a.chapter-next[href]');
       return a ? a.href : null;
@@ -95,7 +111,14 @@ export const worlds = {};
 // Full chapter list from the book page. Position = fromChapter value.
 export async function readToc(ctx, { url }) {
   const u = new URL(url);
-  await ctx.goto(`${u.origin}/read/${bookId(u)}/`);
+  let id = numericId(u);
+  if (!id) { // /book/<title>: the page's canonical link has the number
+    await ctx.goto(url);
+    const canonical = await ctx.call('canonicalHref');
+    try { id = numericId(new URL(canonical)); } catch { /* none */ }
+    if (!id) throw new Error(`no /read/<book>/ canonical link on ${u.pathname}`);
+  }
+  await ctx.goto(`${u.origin}/read/${id}/`);
   const total = await ctx.call('tocTotal');
   await ctx.call('expandToc');
   // Done when the list reaches 共N章 (items, volume labels included); without
@@ -116,6 +139,7 @@ export async function readToc(ctx, { url }) {
   }
   const { bookName, author } = await ctx.call('tocMeta');
   return {
+    book: id,
     bookName,
     ...(author ? { author } : {}),
     chapters: entries.map((e, i) => ({ position: i + 1, ...e })),

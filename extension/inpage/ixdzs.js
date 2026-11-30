@@ -85,6 +85,10 @@ globalThis.__scrInvoke = async ({ name, arg }) => {
         author: textOf(document.querySelector('.novel .n-text a.bauthor')),
       };
     },
+    canonicalHref() {
+      const l = document.querySelector('link[rel="canonical"][href]');
+      return l ? l.href : null;
+    },
     nextChapterHref() {
       const a = document.querySelector('.chapter-act a.chapter-next[href]');
       return a ? a.href : null;

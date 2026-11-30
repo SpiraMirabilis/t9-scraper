@@ -113,6 +113,13 @@ test('site routing', () => {
   assert.equal(adapterFor('https://ixdzs.tw/read/557034/p1.html').name, 'ixdzs');
   assert.equal(adapterFor('https://ixdzs8.com/read/557034/p1.html').bookId(new URL('https://ixdzs8.com/read/557034/p1.html')), '557034');
   assert.equal(adapterFor('https://ixdzs8.com/sort/9/'), null);
+  { // /book/<title>, percent-encoded or not
+    const alias = 'https://ixdzs8.com/book/%E9%BB%98%E8%AF%BB';
+    assert.equal(adapterFor(alias).name, 'ixdzs');
+    assert.equal(adapterFor(alias).bookId(new URL(alias)), '默读');
+    assert.equal(adapterFor('https://ixdzs8.com/book/默读').bookId(new URL('https://ixdzs8.com/book/默读')), '默读');
+    assert.equal(adapterFor('https://ixdzs8.com/book/'), null);
+  }
   assert.equal(adapterFor('https://uukanshu.cc/book/22768/').name, 'uukanshu');
   assert.equal(adapterFor('https://uukanshu.cc/book/22768/13954479.html').bookId(new URL('https://uukanshu.cc/book/22768/13954479.html')), '22768');
   assert.equal(adapterFor('https://uukanshu.cc/class_2_1.html'), null);
