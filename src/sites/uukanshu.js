@@ -76,6 +76,10 @@ export function makeSite(common) {
 
 export const worlds = {};
 
+// No title search (so POST /search reports the site as unsupported): the
+// site's search form posts to /search, which Cloudflare's firewall refuses
+// outright, in the real browser too (checked 2026-12-14).
+
 // Full chapter list from the book page. Position = fromChapter value.
 export async function readToc(ctx, { url }) {
   const u = new URL(url);

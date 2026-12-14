@@ -18,6 +18,8 @@
 // A cold session first gets a "正在验证浏览器" page that JS-redirects to
 // ?challenge=<token> and back to the page; common.isChallenged waits it out.
 
+import { searchByUrl } from './common.js';
+
 const CHAPTER_PATH_RE = /^\/read\/\d+\/p\d+\.html$/;
 
 export const name = 'ixdzs';
@@ -107,6 +109,12 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search, on the Simplified host.
+export const searchScript = 's';
+export const search = (ctx, { query }) =>
+  searchByUrl(ctx, `https://ixdzs8.com/bsearch?q=${encodeURIComponent(query)}`,
+    { item: 'ul.u-list li.burl', link: 'h3.bname a', author: '.bauthor a', latest: '.l-chapter' });
 
 // Full chapter list from the book page. Position = fromChapter value.
 export async function readToc(ctx, { url }) {

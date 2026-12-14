@@ -141,6 +141,12 @@ test('site routing', () => {
   assert.equal(adapterFor(slug + '1234_2.html').name, 'novelscomtw');
   assert.equal(adapterFor('https://www.novels.com.tw/nosort/1/1/'), null);
   assert.equal(adapterFor('https://www.novels.com.tw/author/x/'), null);
+  assert.equal(adapterFor('https://sto9.com/book/12507.html').name, 'sto9');
+  assert.equal(adapterFor('https://sto9.com/book/12507/index.html').bookId(new URL('https://sto9.com/book/12507/index.html')), '12507');
+  assert.equal(adapterFor('https://www.sto9.com/txt/12507/9427603.html').bookId(new URL('https://www.sto9.com/txt/12507/9427603.html')), '12507');
+  assert.equal(adapterFor('https://sto9.com/novels/class/10_1.html'), null);
+  assert.equal(adapterFor('https://evil-sto9.com/book/12507.html'), null);
+  assert.equal(adapterFor('https://sto9.com/'), null);
   assert.equal(adapterFor('https://evil-twkan.com/book/1.html'), null);
   assert.equal(adapterFor('https://twkan.com/'), null);
   assert.equal(adapterFor('not a url'), null);
@@ -174,17 +180,165 @@ test('numberGaps reports skipped chapter numbers', async () => {
   assert.deepEqual(numberGaps([{ number: 1 }, { number: undefined }, { number: 5 }]), []);
 });
 
-test('queue order: normal before low; queuedAbove drives yielding', async () => {
+test('queue order: higher priority first, FIFO ties; queuedAbove drives yielding', async () => {
   const { jobs } = await import('../src/db.js');
-  const low = jobs.create('q-low', 'twkan', { url: 'u' }, { priority: -1 });
-  const normal = jobs.create('q-normal', 'twkan', { url: 'u' }, { priority: 0 });
-  assert.equal(jobs.nextQueued().id, normal.id); // newer, but higher priority
-  assert.equal(jobs.queuedAbove(-1), true);      // a backfill would yield now
-  assert.equal(jobs.queuedAbove(0), false);      // a normal job never yields
+  const neg = jobs.create('q-neg', 'twkan', { url: 'u' }, { priority: -10 });
+  const low = jobs.create('q-low', 'twkan', { url: 'u' }, { priority: 0 });
+  const mid = jobs.create('q-mid', 'twkan', { url: 'u' }, { priority: 50.5 });
+  const normal = jobs.create('q-normal', 'twkan', { url: 'u' }, { priority: 100 });
+  const urgent = jobs.create('q-urgent', 'twkan', { url: 'u' }, { priority: 250 });
+
+  assert.equal(jobs.nextQueued().id, urgent.id);
+  assert.equal(jobs.queuedAbove(100), true);
+  assert.equal(jobs.queuedAbove(250), false);
+  jobs.finish(urgent.id, 'done');
+
+  assert.equal(jobs.nextQueued().id, normal.id);
+  assert.equal(jobs.queuedAbove(50.5), true);
+  assert.equal(jobs.queuedAbove(100), false);
   jobs.finish(normal.id, 'done');
-  assert.equal(jobs.queuedAbove(-1), false);
+
+  assert.equal(jobs.nextQueued().id, mid.id);
+  assert.equal(jobs.queuedAbove(0), true);
+  assert.equal(jobs.queuedAbove(50.5), false);
+  jobs.finish(mid.id, 'done');
+
   assert.equal(jobs.nextQueued().id, low.id);
+  assert.equal(jobs.queuedAbove(-10), true);
+  assert.equal(jobs.queuedAbove(0), false);
   jobs.finish(low.id, 'done');
+
+  assert.equal(jobs.nextQueued().id, neg.id);
+  assert.equal(jobs.queuedAbove(-10), false);
+  jobs.finish(neg.id, 'done');
+});
+
+test('queue interleaving: round-robin across books at equal priority, in-progress resumes first', async () => {
+  const { jobs } = await import('../src/db.js');
+  const { bookKey, pickNextJob, recordTurn, hasInterleavePeer } = await import('../src/queue.js');
+
+  // Book URL and chapter URL for the same book share a bucket; page/nu jobs get per-job buckets.
+  assert.equal(
+    bookKey({ id: 'a', kind: 'chapters', site: 'twkan', params: { url: 'https://twkan.com/book/111.html' } }),
+    bookKey({ id: 'b', kind: 'chapters', site: 'twkan', params: { url: 'https://twkan.com/txt/111/999' } }),
+  );
+  assert.notEqual(
+    bookKey({ id: 'a', kind: 'chapters', site: 'twkan', params: { url: 'https://twkan.com/book/111.html' } }),
+    bookKey({ id: 'b', kind: 'chapters', site: 'twkan', params: { url: 'https://twkan.com/book/222.html' } }),
+  );
+  assert.notEqual(
+    bookKey({ id: 'p1', kind: 'page', site: 'twkan', params: { url: 'https://twkan.com/book/111.html' } }),
+    bookKey({ id: 'p2', kind: 'page', site: 'twkan', params: { url: 'https://twkan.com/book/111.html' } }),
+  );
+
+  // Queue batches for 3 books at priority 100 plus a lower-priority job at 0.
+  const b1 = 'https://twkan.com/book/1001.html';
+  const b2 = 'https://twkan.com/book/1002.html';
+  const b3 = 'https://twkan.com/book/1003.html';
+  const created = [
+    jobs.create('rr-b1-1', 'twkan', { url: b1, fromChapter: 1 }, { priority: 100 }),
+    jobs.create('rr-b1-2', 'twkan', { url: b1, fromChapter: 11 }, { priority: 100 }),
+    jobs.create('rr-b1-3', 'twkan', { url: b1, fromChapter: 21 }, { priority: 100 }),
+    jobs.create('rr-b2-1', 'twkan', { url: b2, fromChapter: 1 }, { priority: 100 }),
+    jobs.create('rr-b2-2', 'twkan', { url: b2, fromChapter: 11 }, { priority: 100 }),
+    jobs.create('rr-b3-1', 'twkan', { url: b3, fromChapter: 1 }, { priority: 100 }),
+    jobs.create('rr-low-1', 'twkan', { url: b2, fromChapter: 99 }, { priority: 0 }),
+  ];
+  const turns = new Map();
+  const order = [];
+  for (;;) {
+    const next = pickNextJob(jobs.topQueued(), turns);
+    if (!next) break;
+    recordTurn(next, turns);
+    order.push(next.id);
+    jobs.finish(next.id, 'done');
+  }
+  assert.deepEqual(order, ['rr-b1-1', 'rr-b2-1', 'rr-b3-1', 'rr-b1-2', 'rr-b2-2', 'rr-b1-3', 'rr-low-1']);
+  assert.equal(created.length, order.length);
+
+  // Mid-job yielding: Book 1 yields to Book 2, then resumes Book 1's in-progress job ahead of Book 1's newer batch.
+  const j1a = jobs.create('slice-b1-a', 'twkan', { url: b1 }, { priority: 100 });
+  const j1b = jobs.create('slice-b1-b', 'twkan', { url: b1, fromChapter: 50 }, { priority: 100 });
+  const j2 = jobs.create('slice-b2', 'twkan', { url: b2 }, { priority: 100 });
+  const low = jobs.create('slice-low', 'twkan', { url: b3 }, { priority: 0 });
+
+  const turns2 = new Map();
+  const first = pickNextJob(jobs.topQueued(), turns2);
+  assert.equal(first.id, j1a.id);
+  recordTurn(first, turns2);
+  jobs.start(first.id);
+  // Book 2 is queued at the same priority -> peer exists -> yields.
+  assert.equal(hasInterleavePeer(first, jobs.queuedAtPriority(first.priority)), true);
+  jobs.setStatus(first.id, 'queued');
+
+  // Next turn picks Book 2.
+  const second = pickNextJob(jobs.topQueued(), turns2);
+  assert.equal(second.id, j2.id);
+  recordTurn(second, turns2);
+  jobs.start(second.id);
+  assert.equal(hasInterleavePeer(second, jobs.queuedAtPriority(second.priority)), true);
+  jobs.setStatus(second.id, 'queued');
+
+  // Next turn returns to Book 1 and resumes the started j1a (not j1b).
+  const third = pickNextJob(jobs.topQueued(), turns2);
+  assert.equal(third.id, j1a.id);
+  recordTurn(third, turns2);
+  jobs.finish(j2.id, 'done');
+
+  // With Book 2 done, only j1b (same book) is queued at 100 and low is at 0 -> no interleave peer.
+  jobs.start(j1a.id);
+  assert.equal(hasInterleavePeer(j1a, jobs.queuedAtPriority(j1a.priority)), false);
+
+  // Clean up test jobs.
+  jobs.finish(j1a.id, 'done');
+  jobs.finish(j1b.id, 'done');
+  jobs.finish(low.id, 'done');
+});
+
+test('db migration: old (-1/0) priorities migrate once to (0/100)', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const { DatabaseSync } = await import('node:sqlite');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scraper-mig-test-'));
+  try {
+    const dbPath = path.join(dir, 'scraper.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY, site TEXT NOT NULL, params TEXT NOT NULL, status TEXT NOT NULL,
+        progress TEXT NOT NULL DEFAULT '{}', meta TEXT NOT NULL DEFAULT '{}',
+        error TEXT, stop_reason TEXT, created_at TEXT NOT NULL, started_at TEXT, finished_at TEXT,
+        kind TEXT NOT NULL DEFAULT 'chapters', dedupe_key TEXT, result TEXT,
+        priority INTEGER NOT NULL DEFAULT 0, notify_secret TEXT
+      );
+      INSERT INTO jobs (id, site, params, status, created_at, priority) VALUES
+        ('old-low', 'twkan', '{}', 'queued', '2026-01-01T00:00:00Z', -1),
+        ('old-normal', 'twkan', '{}', 'queued', '2026-01-01T00:00:01Z', 0);
+    `);
+    db.close();
+
+    // First import migrates -1 -> 0 and 0 -> 100 and sets user_version = 1.
+    const script = `import { jobs } from './src/db.js';
+      const out = { low: jobs.get('old-low').priority, normal: jobs.get('old-normal').priority };
+      if (!jobs.get('new-custom')) jobs.create('new-custom', 'twkan', {}, { priority: -5 });
+      out.custom = jobs.get('new-custom').priority;
+      console.log(JSON.stringify(out));`;
+    const run1 = JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], {
+      env: { ...process.env, DATA_DIR: dir }, encoding: 'utf8',
+    }).trim());
+    assert.deepEqual(run1, { low: 0, normal: 100, custom: -5 });
+
+    // Second import does not re-migrate (custom -5 and migrated 0 stay unchanged).
+    const run2 = JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], {
+      env: { ...process.env, DATA_DIR: dir }, encoding: 'utf8',
+    }).trim());
+    assert.deepEqual(run2, { low: 0, normal: 100, custom: -5 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('notify signature: HMAC-SHA256 over "t.body"', () => {
@@ -507,4 +661,48 @@ test('52shuku: an exported chapter is known by its TOC url, not a shared page', 
   // A reader-page job url maps to the same book page.
   assert.equal(chapterUrl('https://www.52shuku.net/yanqing/23_b/bjYGi_5.html', 6),
     'https://www.52shuku.net/yanqing/23_b/bjYGi.html?chapter=6');
+});
+
+test('sto9: TOC expansion, gaps, end detection and next()', async () => {
+  const sto9 = await import('../src/sites/sto9.js');
+  assert.equal(sto9.isEndUrl('https://sto9.com/txt/12507/end.html'), true);
+  assert.equal(sto9.isEndUrl('https://sto9.com/txt/12507/9427603.html'), false);
+
+  const visited = [];
+  let expanded = false;
+  const collapsed = [
+    { position: 1, title: '第1章 一', url: 'https://sto9.com/txt/12507/1.html' },
+    { position: 4, title: '第4章 四', url: 'https://sto9.com/txt/12507/4.html' },
+  ];
+  const full = [
+    { position: 1, title: '第1章 一', url: 'https://sto9.com/txt/12507/1.html' },
+    { position: 2, title: '第2章 二', url: 'https://sto9.com/txt/12507/2.html' },
+    { position: 4, title: '第4章 四', url: 'https://sto9.com/txt/12507/4.html' },
+  ];
+  const meta = {};
+  const ctx = {
+    meta,
+    setMeta: (p) => Object.assign(meta, p),
+    sleep: async () => {},
+    goto: async (u) => visited.push(u),
+    call: async (name) => {
+      if (name === 'tocEntries') return expanded ? full : collapsed;
+      if (name === 'expandToc') { expanded = true; return true; }
+      if (name === 'hasLoadMore') return !expanded;
+      if (name === 'bookName') return '書名';
+      if (name === 'nextChapterHref') return 'https://sto9.com/txt/12507/end.html';
+      throw new Error(name);
+    },
+  };
+  const toc = await sto9.readToc(ctx, { url: 'https://sto9.com/book/12507.html' });
+  assert.deepEqual(visited, ['https://sto9.com/book/12507/index.html']);
+  assert.equal(toc.bookName, '書名');
+  assert.deepEqual(toc.chapters.map((c) => c.position), [1, 2, 4]);
+
+  // Gap at position 3 resolves to the next entry (position 4).
+  expanded = false;
+  const start = await sto9.resolveStart(ctx, { url: 'https://sto9.com/book/12507.html', fromChapter: 3 });
+  assert.equal(start, 'https://sto9.com/txt/12507/4.html');
+  assert.equal(meta.bookName, '書名');
+  assert.equal(await sto9.next(ctx), 'end');
 });

@@ -15,7 +15,7 @@
 // chapter off the last page, and fromChapter (a chapter number, as elsewhere)
 // is found by searching the pages: see pagedBook in common.js.
 
-import { pageRecords, pagedToc, resolvePagedStart, chapterFromUrl, pagedChapterUrl } from './common.js';
+import { pageRecords, pagedToc, resolvePagedStart, chapterFromUrl, pagedChapterUrl, searchByUrl } from './common.js';
 
 // Top-level sections that aren't book categories.
 const NOT_BOOK_RE = /^(zuozhe|tuijian|tags_\w+|top|so|e|skin|danmei)$/i;
@@ -95,6 +95,19 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search. It is full-text, so most rows are books that merely mention
+// the words. A row reads "1. 默读_priest【完结+番外】".
+export const searchScript = 's';
+export async function search(ctx, { query }) {
+  const rows = await searchByUrl(ctx, `https://www.52shuku.net/so/search.php?q=${encodeURIComponent(query)}`,
+    { item: 'article.excerpt', link: 'h2 a' });
+  return rows.map((r) => {
+    const t = r.title.replace(/^\d+\.\s*/, '').replace(/(?:\s*【[^】]*】)+$/, '');
+    const cut = t.lastIndexOf('_');
+    return { ...r, title: cut > 0 ? t.slice(0, cut) : t, author: cut > 0 ? t.slice(cut + 1) : '' };
+  });
+}
 
 // The book page: name, author and the page list.
 async function bookPage(ctx, url) {

@@ -10,6 +10,8 @@
 // The TOC has unnumbered extras (author's notes, "座谈会" posts) between
 // numbered chapters, so fromChapter is a TOC position, not a chapter number.
 
+import { searchByForm, jieqiRows } from './common.js';
+
 const CHAPTER_PATH_RE = /^\/txt\/\d+\/\d+\/?$/;
 
 export const name = '69shuba';
@@ -46,6 +48,8 @@ export function makeSite(common) {
   };
 
   return {
+    // The search page's own Turnstile is still up (see search below).
+    searchGate() { return !!document.getElementById('cfts'); },
     async capture() {
       let text = grabContent();
       for (let i = 0; !text && i < 3; i++) { // slow-load fallback only
@@ -85,6 +89,28 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search: a POST form (GBK). The result page first shows a Turnstile
+// of the site's own (#cfts; not Cloudflare's interstitial, so the usual
+// challenge handling doesn't see it), which sets a cookie and reloads. It
+// usually passes by itself; else one click, else give up. That reload repeats
+// the search inside the site's 5 s limit, so the search is then sent again.
+export const searchScript = 's';
+export async function search(ctx, { query }) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await ctx.sleep(6000);
+    await searchByForm(ctx, 'https://www.69shuba.com/', { form: 'form[name="articlesearch"]', field: 'searchkey' }, query);
+    let clicked = false;
+    for (let i = 0; await ctx.call('searchGate'); i++) {
+      if (i >= 40) throw ctx.blocked('69shuba\'s search Turnstile did not clear by itself');
+      if (i === 15 && !clicked) clicked = await ctx.page.clickChallenge().catch(() => false);
+      await ctx.sleep(1000);
+    }
+    const rows = await jieqiRows(ctx);
+    if (rows.length || !/间隔时间|間隔時間/.test(await ctx.call('common.bodyText'))) return rows;
+  }
+  throw new Error('the site is rate-limiting searches');
+}
 
 export async function readToc(ctx, { url }) {
   const u = new URL(url);

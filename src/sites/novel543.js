@@ -15,6 +15,8 @@
 // come from the TOC (whenever a job resolves its start there) or, failing
 // that, the first entry of the reader page's meta keywords.
 
+import { searchByUrl } from './common.js';
+
 const CHAPTER_PATH_RE = /^\/\d+\/\d+_\d+(?:_\d+)?\.html$/;
 
 export const name = 'novel543';
@@ -84,6 +86,12 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search. The author shown is sometimes the protagonist's name.
+export const searchScript = 't';
+export const search = (ctx, { query }) =>
+  searchByUrl(ctx, `https://www.novel543.com/search/${encodeURIComponent(query)}`,
+    { item: '.search-list li.media', link: 'h3 a', author: '.author' });
 
 // Full chapter list from /<book>/dir. Position = fromChapter value.
 export async function readToc(ctx, { url }) {

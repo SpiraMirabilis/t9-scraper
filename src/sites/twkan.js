@@ -14,6 +14,8 @@
 // it later, and decrypting needs no page patching. If the key rotates the
 // decrypt fails loudly (method: 'failed' + a marker in the text).
 
+import { jieqiRows } from './common.js';
+
 const BOOK_RE = /^\/(?:txt|book)\/(\d+)/;
 
 export const match = (u) => /(^|\.)twkan\.com$/i.test(u.hostname);
@@ -128,6 +130,13 @@ export function makeSite(common) {
 // ensureVariant calls the site's own zh_tran, which lives in the main world.
 // Everything else (including capture) stays in the isolated world.
 export const worlds = { ensureVariant: 'main' };
+
+// Title search (sto9's CMS).
+export const searchScript = 't';
+export async function search(ctx, { query }) {
+  await ctx.goto(`https://twkan.com/search/${encodeURIComponent(query)}/1.html`);
+  return jieqiRows(ctx);
+}
 
 // fromChapter = a TOC position (as returned by readToc). Positions can skip
 // numbers, so this takes the first entry at or after it. The middle of the

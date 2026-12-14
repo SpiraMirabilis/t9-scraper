@@ -504,6 +504,39 @@ export const resolvePagedStart = async (ctx, { pages, fromChapter }) => {
 };
 
 // ---------------------------------------------------------------------------
+// Title search (POST /search). An adapter's search(ctx, {query}) returns the
+// rows of the site's own result page: [{title, url, author, latest}].
+// `rows` = the selectors for common.searchRows.
+// ---------------------------------------------------------------------------
+export async function searchByUrl(ctx, url, rows) {
+  await ctx.goto(url);
+  return ctx.call('common.searchRows', rows);
+}
+
+// twkan / sto9 / 69shuba's CMS: /search/<title>/1.html lists the results, but
+// a search with a single result redirects to that book's page.
+// (twkan's markup leaves a stray empty a.imgbox inside the h3.)
+const JIEQI_ROWS = { item: '.newbox > ul > li', link: 'h3 a:not(.imgbox)', author: '.labelbox label', latest: '.zxzj a' };
+const JIEQI_BOOK = { item: '.bookbox', link: '.booknav2 h1 a', author: '.booknav2 a[href*="/author/"]' };
+export async function jieqiRows(ctx) {
+  const rows = await ctx.call('common.searchRows', JIEQI_ROWS);
+  return rows.length ? rows : ctx.call('common.searchRows', JIEQI_BOOK);
+}
+
+// For sites whose search is a POST form: load `home`, submit the form there.
+// Without `rows` the caller reads the result page itself.
+export async function searchByForm(ctx, home, { form, field }, query, rows) {
+  await ctx.goto(home);
+  const moved = await ctx.navigateBy(async () => {
+    if (!(await ctx.call('common.submitSearch', { form, field, query }))) {
+      throw new Error(`no search form (${form}) on ${home}`);
+    }
+  });
+  if (!moved) throw new Error('the search form did not lead anywhere');
+  return rows ? ctx.call('common.searchRows', rows) : [];
+}
+
+// ---------------------------------------------------------------------------
 // In-page side
 //
 // makeCommon() is serialized (fn.toString()) into the in-page bundle -- see
@@ -539,5 +572,32 @@ export function makeCommon() {
       return null;
     },
     textOf(el) { return el ? (el.textContent || '').trim() : ''; },
+    // Search-result rows: one per `item`, its book link / author / latest
+    // chapter found by selector inside the row (see searchByUrl below).
+    searchRows({ item, link, author, latest }) {
+      const t = (el) => (el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+      return [...document.querySelectorAll(item)].map((row) => {
+        const a = row.querySelector(link);
+        if (!a || !a.href) return null;
+        return {
+          title: t(a), url: a.href,
+          author: author ? t(row.querySelector(author)) : '',
+          latest: latest ? t(row.querySelector(latest)) : '',
+        };
+      }).filter(Boolean);
+    },
+    // Fill the site's own search form and submit it (the browser encodes the
+    // text in the page's charset). The submit runs after this call returns,
+    // so the navigation can't cut the call short and get it retried. Goes
+    // through the prototype: a button named "submit" shadows form.submit.
+    submitSearch({ form, field, query }) {
+      const f = document.querySelector(form);
+      const input = f && f.querySelector(`[name="${field}"]`);
+      if (!input) return false;
+      input.value = query;
+      setTimeout(() => HTMLFormElement.prototype.submit.call(f), 50);
+      return true;
+    },
+    bodyText() { return ((document.body && document.body.innerText) || '').trim().slice(0, 500); },
   };
 }

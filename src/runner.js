@@ -11,11 +11,15 @@ import { chapterKey, parseChapterNumber, groupChapters, numberGaps, CN_HEADER_RE
 import { adapterByName } from './sites/index.js';
 import { siteSettings, effectiveDelay } from './settings.js';
 import { ops as nuOps, SERIES_SHOT_RE } from './nu.js';
+import { queryForms, rankHits, cleanHits } from './search.js';
 
 export class Cancelled extends Error {}
 // A low-priority job stepping aside for a more urgent one; it goes back in the
 // queue with its pages kept and resumes after the last one.
 export class Yielded extends Error {}
+// A challenge that didn't clear by itself, in a job that doesn't page a human
+// (search): the site is skipped.
+export class Blocked extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The page navigated out from under an evaluate (e.g. a challenge cleared).
@@ -23,8 +27,9 @@ const isNavError = (err) =>
   /Execution context was destroyed|navigation|Target closed|frame was detached|Frame with ID|No tab with id|Cannot access contents|extension disconnected/i
     .test(err?.message || '');
 
-function makeContext(job, page, control, engine) {
-  const adapter = adapterByName(job.site);
+// A search job visits several sites: it passes each site's adapter, shares one
+// progress object between the contexts, and sets humanSolve: false.
+function makeContext(job, page, control, engine, { adapter = adapterByName(job.site), humanSolve = true, progress } = {}) {
   const settings = siteSettings(adapter);
   const ctx = {
     job, page, adapter, settings,
@@ -36,6 +41,8 @@ function makeContext(job, page, control, engine) {
     },
 
     checkCancelled() { if (control.cancelled) throw new Cancelled(); },
+    // For an adapter's search to report a challenge of the site's own.
+    blocked: (message) => new Blocked(message),
 
     async sleep(ms) {
       const end = Date.now() + ms;
@@ -84,7 +91,7 @@ function makeContext(job, page, control, engine) {
       const since = Date.now();
       const url = await page.url();
       const log = (outcome) => {
-        challenges.add({ jobId: job.id, engine: engine.name, site: job.site, url, outcome,
+        challenges.add({ jobId: job.id, engine: engine.name, site: adapter.name, url, outcome,
           seconds: Math.round((Date.now() - since) / 1000) });
         // Per-job tally, so a job's status shows what it ran into.
         const tally = { ...(ctx._progress.challenges || {}) };
@@ -109,6 +116,11 @@ function makeContext(job, page, control, engine) {
         });
         if (!clicked) break; // no widget to click (e.g. a block page)
         if (await ctx.waitClear(settings.challengeClickWaitMs)) { log('click'); await page.waitForLoad(); return; }
+      }
+
+      if (!humanSolve) {
+        log('skipped');
+        throw new Blocked(`challenge at ${url} did not clear by itself`);
       }
 
       jobs.setStatus(job.id, 'blocked');
@@ -165,7 +177,7 @@ function makeContext(job, page, control, engine) {
       return true;
     },
 
-    _progress: { ...job.progress },
+    _progress: progress || { ...job.progress },
     progress(patch) {
       Object.assign(ctx._progress, patch);
       for (const k of Object.keys(ctx._progress)) if (ctx._progress[k] === undefined) delete ctx._progress[k];
@@ -276,10 +288,60 @@ async function runNuJob(job, control) {
   return job.params.op;
 }
 
+// Search job: look a title up on each chosen site, one after the other. A
+// site that fails or stays challenged is reported and skipped; the job fails
+// only when no site could be searched at all.
+async function runSearchJob(job, control) {
+  const engine = await activate(job.params.engine);
+  const page = await engine.open();
+  await page.bringToFront();
+  const { names, author, sites } = job.params;
+  const queries = queryForms(names);
+  const progress = { ...job.progress, engine: engine.name, sitesTotal: sites.length, sitesDone: 0 };
+  const out = [];
+  for (const site of sites) {
+    const adapter = adapterByName(site);
+    if (!adapter?.search) { out.push({ site, status: 'unsupported' }); progress.sitesDone++; continue; }
+    const ctx = makeContext(job, page, control, engine, { adapter, humanSolve: false, progress });
+    page.setNavTimeout(ctx.settings.navTimeoutMs);
+    ctx.checkCancelled();
+    ctx.progress({ site });
+    const query = adapter.searchScript === 's' ? queries.simplified : queries.traditional;
+    const entry = { site, query };
+    try {
+      const raw = await adapter.search(ctx, { query, names, author });
+      const hits = rankHits(cleanHits(raw, adapter), names, author);
+      Object.assign(entry, {
+        status: 'ok', searchUrl: await page.url(), exactCount: hits.filter((h) => h.exact).length, hits,
+      });
+    } catch (err) {
+      if (err instanceof Cancelled) throw err;
+      Object.assign(entry, {
+        status: err instanceof Blocked ? 'blocked' : 'failed', error: err.message.split('\n')[0],
+      });
+      console.warn(`[job ${job.id}] search ${site}: ${entry.error}`);
+    }
+    out.push(entry);
+    ctx.progress({ sitesDone: progress.sitesDone + 1 });
+  }
+  jobs.setResult(job.id, {
+    names, ...(author ? { author } : {}), queries,
+    searchedAt: new Date().toISOString(),
+    matches: out.flatMap((s) => (s.hits || []).filter((h) => h.exact).map(({ exact, ...h }) => ({ site: s.site, ...h }))),
+    sites: out,
+  });
+  const bad = out.filter((s) => s.status === 'blocked' || s.status === 'failed');
+  if (bad.length && !out.some((s) => s.status === 'ok')) {
+    throw new Error(`no site could be searched (${bad.map((s) => `${s.site}: ${s.status}`).join(', ')})`);
+  }
+  return 'search';
+}
+
 // Returns the stop reason: end | toChapter | maxChapters | stall | toc | page
-// | the nu op.
+// | search | the nu op.
 export async function runJob(job, control) {
   if (job.kind === 'toc') return runTocJob(job, control);
+  if (job.kind === 'search') return runSearchJob(job, control);
   if (job.kind === 'page') return runPageJob(job, control);
   if (job.kind === 'nu') return runNuJob(job, control);
   const engine = await activate(job.params.engine);
@@ -302,6 +364,7 @@ export async function runJob(job, control) {
     if (k !== lastKey || !k) chapters++;
     lastKey = k; lastUrl = pg.url;
   }
+  const startChapters = chapters;
 
   // Stores one record; returns a stop reason, or null to go on.
   const store = async (r, pageUrl) => {
@@ -385,8 +448,10 @@ export async function runJob(job, control) {
     }
     lastUrl = pageUrl;
 
-    // Step aside, between pages, if something more urgent is queued.
-    if (control.shouldYield?.()) throw new Yielded();
+    // Step aside, between pages, if something more urgent is queued or this
+    // job has finished its interleave slice and a same-priority peer is waiting.
+    const yieldReason = control.shouldYield?.(chapters - startChapters);
+    if (yieldReason) throw new Yielded(typeof yieldReason === 'string' ? yieldReason : '');
 
     if ((await adapter.next(ctx)) === 'end') return 'end';
   }
@@ -394,7 +459,7 @@ export async function runJob(job, control) {
 
 // The export, in the same shape the userscripts saved (plus job info).
 export function buildResult(job) {
-  if (job.kind === 'toc' || job.kind === 'nu') return { ...(job.result || {}), job: { id: job.id, status: job.status } };
+  if (job.kind === 'toc' || job.kind === 'nu' || job.kind === 'search') return { ...(job.result || {}), job: { id: job.id, status: job.status } };
   const adapter = adapterByName(job.site);
   const stored = pages.all(job.id);
   let chapters = groupChapters(stored, { headerRe: adapter.headerRe || CN_HEADER_RE });

@@ -17,7 +17,7 @@
 // plus ?chapter=N (common.js pagedChapterUrl), which clients pass back as
 // fromUrl.
 
-import { parseBookText, numberBookChapters, parseChapterNumber, isHeading, pagedChapterUrl, chapterFromUrl } from './common.js';
+import { parseBookText, numberBookChapters, parseChapterNumber, isHeading, pagedChapterUrl, chapterFromUrl, searchByForm } from './common.js';
 import { cachedBookText } from '../booktext.js';
 
 const PATH_RE = /^\/([a-z]+)\/(\d+)(?:\/(\d+))?\.html$/i;
@@ -93,6 +93,22 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search: the site's form (it posts show=fantitle, the Traditional
+// title field; show=title alone finds nothing). No author on the result
+// rows. The site allows one search per 10 s.
+export const searchScript = 't';
+export async function search(ctx, { query }) {
+  const run = () => searchByForm(ctx, 'https://www.jpxs123.com/', { form: 'form.formSearch', field: 'keyboard' }, query,
+    { item: '.books .bk', link: 'h3 a' });
+  let rows = await run();
+  if (!rows.length && /搜索时间间隔/.test(await ctx.call('common.bodyText'))) {
+    await ctx.sleep(11_000);
+    rows = await run();
+    if (!rows.length && /搜索时间间隔/.test(await ctx.call('common.bodyText'))) throw new Error('the site is rate-limiting searches');
+  }
+  return rows.map((r) => ({ ...r, title: parseBookName(r.title).replace(/\s*[（(]全本[）)]$/, '') }));
+}
 
 // Book page -> its metadata, then the whole book's text (cached).
 async function loadBook(ctx, url) {

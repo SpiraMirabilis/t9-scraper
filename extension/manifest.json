@@ -22,7 +22,8 @@
     "https://*.uukanshu.cc/*",
     "https://*.52shuku.net/*",
     "https://*.jpxs123.com/*",
-    "https://*.novels.com.tw/*"
+    "https://*.novels.com.tw/*",
+    "https://*.sto9.com/*"
   ],
   "background": {
     "service_worker": "background.js"

@@ -79,10 +79,23 @@ for (const [col, ddl] of [
   ['kind', `ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'chapters'`], // chapters | toc | page | nu
   ['dedupe_key', `ALTER TABLE jobs ADD COLUMN dedupe_key TEXT`],                // site + canonical params
   ['result', `ALTER TABLE jobs ADD COLUMN result TEXT`],                        // JSON, for kinds without pages (toc, page, nu)
-  ['priority', `ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`], // 0 normal, -1 low (backfills)
+  ['priority', `ALTER TABLE jobs ADD COLUMN priority NUMERIC NOT NULL DEFAULT 100`], // higher runs first; 0 low, 100 normal, 200 high
   ['notify_secret', `ALTER TABLE jobs ADD COLUMN notify_secret TEXT`],          // kept out of params so it's never echoed
 ]) if (!jobCols.has(col)) db.exec(ddl);
 db.exec(`CREATE INDEX IF NOT EXISTS jobs_dedupe ON jobs (dedupe_key, status)`);
+db.exec(`CREATE INDEX IF NOT EXISTS jobs_status_priority ON jobs (status, priority)`);
+
+// One-time schema/data migrations tracked by PRAGMA user_version.
+const dbVersion = db.prepare(`PRAGMA user_version`).get().user_version;
+if (dbVersion < 1) {
+  // Priority scale moved from (low=-1, normal=0) to (low=0, normal=100, high=200, any number).
+  db.exec(`
+    BEGIN;
+    UPDATE jobs SET priority = CASE WHEN priority < 0 THEN 0 ELSE 100 END;
+    PRAGMA user_version = 1;
+    COMMIT;
+  `);
+}
 
 const now = () => new Date().toISOString();
 const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
@@ -90,7 +103,7 @@ const parse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
 const rowToJob = (r) => r && {
   id: r.id,
   kind: r.kind || 'chapters',
-  priority: r.priority ?? 0,
+  priority: r.priority ?? 100,
   site: r.site,
   params: parse(r.params, {}),
   status: r.status,
@@ -118,6 +131,11 @@ const q = {
   list: db.prepare(`SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?`),
   listByStatus: db.prepare(`SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?`),
   nextQueued: db.prepare(`SELECT * FROM jobs WHERE status = 'queued' ORDER BY priority DESC, created_at ASC LIMIT 1`),
+  topQueued: db.prepare(`SELECT * FROM jobs WHERE status = 'queued'
+                         AND priority = (SELECT MAX(priority) FROM jobs WHERE status = 'queued')
+                         ORDER BY (started_at IS NULL) ASC, created_at ASC, rowid ASC`),
+  queuedAtPriority: db.prepare(`SELECT * FROM jobs WHERE status = 'queued' AND priority = ?
+                                ORDER BY (started_at IS NULL) ASC, created_at ASC, rowid ASC`),
   setStatus: db.prepare(`UPDATE jobs SET status = ? WHERE id = ?`),
   start: db.prepare(`UPDATE jobs SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ?`),
   finish: db.prepare(`UPDATE jobs SET status = ?, error = ?, stop_reason = ?, finished_at = ? WHERE id = ?`),
@@ -153,7 +171,7 @@ const q = {
 };
 
 export const jobs = {
-  create(id, site, params, { kind = 'chapters', dedupeKey = null, priority = 0, notifySecret = null } = {}) {
+  create(id, site, params, { kind = 'chapters', dedupeKey = null, priority = 100, notifySecret = null } = {}) {
     q.insert.run(id, kind, site, JSON.stringify(params), dedupeKey, priority, notifySecret, now());
     return this.get(id);
   },
@@ -169,6 +187,10 @@ export const jobs = {
     return (status ? q.listByStatus.all(status, limit) : q.list.all(limit)).map(rowToJob);
   },
   nextQueued() { return rowToJob(q.nextQueued.get()); },
+  // All queued jobs at the highest queued priority (in-progress jobs first, then FIFO).
+  topQueued() { return q.topQueued.all().map(rowToJob); },
+  // All queued jobs at a given priority (used to check for same-priority interleave peers).
+  queuedAtPriority(priority) { return q.queuedAtPriority.all(priority).map(rowToJob); },
   setStatus(id, status) { q.setStatus.run(status, id); },
   start(id) { q.start.run(now(), id); },
   finish(id, status, { error = null, stopReason = null } = {}) {

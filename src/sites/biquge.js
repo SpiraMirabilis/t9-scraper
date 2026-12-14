@@ -10,6 +10,8 @@
 // strips it, so a chapter split over several pages would merge. 上一章 on the
 // first chapter and 下一章 on the last point at the book page.
 
+import { searchByUrl } from './common.js';
+
 const CHAPTER_PATH_RE = /^\/book\/\d+\/\d+(?:_\d+)?\.html$/;
 
 export const name = 'biquge';
@@ -74,6 +76,12 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search: wfxs's template. Answers in Traditional whatever the query.
+export const searchScript = 's';
+export const search = (ctx, { query }) =>
+  searchByUrl(ctx, `https://www.biquge.tw/search/?searchkey=${encodeURIComponent(query)}`,
+    { item: '.result-card', link: 'a.book-title', author: '.author', latest: '.latest a' });
 
 // Full chapter list from /book/<id>/. Position = fromChapter value.
 export async function readToc(ctx, { url }) {

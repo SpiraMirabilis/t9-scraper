@@ -78,33 +78,68 @@ All other routes except `/health` need `Authorization: Bearer $API_TOKEN`.
 
 | Route | |
 |---|---|
-| `POST /toc` | `{url, engine?}`: read a book's chapter list without fetching chapters |
+| `POST /toc` | `{url, priority?, engine?}`: read a book's chapter list without fetching chapters |
+| `POST /search` | `{names, author?, sites?, priority?, engine?}`: find a book on the supported sites by title |
 | `POST /page` | `{url, format?, waitMs?, fullPage?, priority?}`: fetch any page as rendered HTML or a PNG screenshot |
 | `POST /jobs` | `{url, fromChapter?, fromUrl?, toChapter?, maxChapters?, delayMs?, priority?, engine?}`: scrape chapters |
 | `GET /jobs/:id` | `status`: queued, running, blocked, done, failed or cancelled. Also `progress`, `stopReason`, `error`, and `vncUrl` while blocked |
-| `GET /jobs/:id/result?offset=&limit=` | Chapters: export JSON, readable while the job runs and partial for failed or cancelled jobs; `offset`/`limit` return a slice of chapters. TOC: the chapter list. Page: the raw capture |
+| `GET /jobs/:id/result?offset=&limit=` | Chapters: export JSON, readable while the job runs and partial for failed or cancelled jobs; `offset`/`limit` return a slice of chapters. TOC: the chapter list. Search: the per-site hits. Page: the raw capture |
 | `POST /jobs/:id/retry` | Requeue a failed or cancelled job; it resumes after its last captured page |
 | `DELETE /jobs/:id` | Cancel |
 | `GET /jobs?status=&limit=` | List, newest first |
-| `GET /sites` | Effective per-site settings |
+| `GET /sites` | Effective per-site settings, and whether `POST /search` covers the site (`search`) |
 | `GET /supported_sites` | JSON array of supported domains (subdomains included) |
 | `GET /stats/challenges?since=` | Challenge outcomes per engine and site |
 | `GET /health` | Engine and display status |
 
-All three `POST` routes return `202` with a new job. If an identical job (same
+These `POST` routes return `202` with a new job. If an identical job (same
 site, URL, range and engine) is already queued, running or blocked, they
 return `200` with that job and `deduped: true` instead of starting a second copy.
 
 How the chapter job fields work:
 - **`url`** can be a book page or a chapter page. The site is picked from the URL.
-- **`fromChapter`** is a TOC entry's `position`: the 1-based TOC position on twkan, wfxs, 69shuba, novel543, biquge, ixdzs, uukanshu and novels.com.tw, and the chapter number on 52shuku, jpxs123 and novellunar. If that position doesn't exist (sources have gaps), the job starts at the next one that does.
+- **`fromChapter`** is a TOC entry's `position`: the 1-based TOC position on twkan, wfxs, 69shuba, novel543, biquge, ixdzs, uukanshu, novels.com.tw and sto9, and the chapter number on 52shuku, jpxs123 and novellunar. If that position doesn't exist (sources have gaps), the job starts at the next one that does.
 - **Defaults:** start at chapter 1, or at `url` if it's a chapter page, and run to the end of the book.
 - **`toChapter`** is inclusive and compared against the chapter number parsed from the title.
 - **`delayMs`** can only raise the site's pacing, never drop it below the floor.
-- **`priority: "low"`** is for backfills (a whole new book). Low jobs run only when nothing normal is queued, and step aside between pages when a normal job arrives, resuming later from their last captured page. Daily updates never wait behind a backfill.
+- **`priority`** can be any number (higher runs first; default `100`) or the string aliases `"low"` (`0`), `"normal"` (`100`), or `"high"` (`200`). A running job steps aside between pages when a higher-priority job is queued, resuming later from its last captured page. Queued jobs at the same priority interleave round-robin across books (and long chapter jobs yield every `INTERLEAVE_CHAPTERS`, default `10`, when another same-priority book/job is waiting). Use `priority: "low"` (or `0`) for backfills so daily updates never wait behind them.
 - **`engine`** picks the browser engine for this job; the default is `ENGINE`. The worker closes one engine's browser before starting the other.
 - **52shuku** cuts whole books into pages that ignore chapter breaks, and the scraper finds the chapters by splitting the pages at their 第N章 / 番外 headings. Its TOC reads the latest chapter off the last page and lists chapters 1 to that number (each `url` is the book page plus `?chapter=N`; the page list is under `pages`). A `fromChapter` job searches the pages for that chapter, which costs a few page loads before it starts. The blurb before the first chapter is exported as `intro`.
 - **jpxs123** offers each book as one txt download, so the scraper downloads that and splits it at its headings instead of reading pages. The file is cached under `data/booktext/` for `BOOK_TEXT_TTL_HOURS` (default 48), or until the book page shows a new upload. After the first download, a TOC or chapter job loads only the book page. The TOC lists chapters 1 to the latest number with their real titles (`url` = book page plus `?chapter=N`), and the blurb is exported as `intro`.
+
+### Title search
+
+`POST /search` looks a book up by title on every supported site, or only on
+the ones named in `sites`, so you can find another source when one is missing
+a chapter. It is one job that visits the sites in turn (about half a minute for
+all of them, longer when a site throws a challenge):
+
+- **`names`**: the untranslated title, in whatever form(s) you have. The
+  scraper converts between Simplified and Traditional and asks each site in
+  its own script; the result's `queries` shows what it typed.
+- **`author`** is optional and never narrows the search. It adds
+  `authorMatch` to hits on sites that show an author, and sorts those first.
+- **`sites`**: site names as in `GET /sites` (e.g. `["biquge", "ixdzs"]`).
+
+The result has `sites[]`, one entry per site with a `status`:
+
+| `status` | |
+|---|---|
+| `ok` | Searched. `hits[]` (at most 20, exact titles first) may be empty |
+| `blocked` | A challenge didn't clear by itself or with a click. Search jobs never wait for a human or send a notice |
+| `failed` | Something else went wrong; see `error` |
+| `unsupported` | The site has no search we can use (novellunar: English titles only; uukanshu: Cloudflare's firewall refuses its search form) |
+
+A hit is `{title, author?, url, latest?, exact, authorMatch?}`. `exact` means
+its title equals one of `names`, ignoring script, spaces and punctuation.
+`matches[]` at the top level is every exact hit with its `site`. A hit's `url`
+is a book page you can pass straight to `POST /toc` or `POST /jobs`. The job
+itself fails only if no site could be searched.
+
+An exact title isn't proof of the same book: sites carry same-titled books by
+other authors (and some list the protagonist as the author), so compare the
+TOC before switching sources. 52shuku's search is full-text and jpxs123's
+shows no authors. jpxs123 also allows one search every 10 seconds.
 
 ### Page fetches
 
@@ -147,7 +182,7 @@ for ch in sc.iter_chapters(job["id"]):                  # read in slices, even m
 
 The module docstring has a fuller backfill loop. It also works as a CLI:
 `SCRAPER_TOKEN=... python scraper_client.py chapters <url> --from 120 -o out.json`
-(add `--backfill` for low priority).
+(add `--backfill` for priority `0`, or `--priority N`).
 
 ## NovelUpdates
 
@@ -289,7 +324,10 @@ the run script is the only part that touches the network.
 ## Adding a site
 
 Copy an adapter in `src/sites/`. Its in-page half (`makeSite(common)`) must be
-self-contained, because it gets serialized. Register it in
+self-contained, because it gets serialized. For `POST /search`, export
+`searchScript` (`'s'` or `'t'`) and `search(ctx, {query})`; most are one call
+to `searchByUrl` or `searchByForm` in `common.js` with the result page's
+selectors. Register it in
 `src/sites/index.js`, then run `node scripts/build-inpage.js` to regenerate the
 extension's files, and reload the extension.
 

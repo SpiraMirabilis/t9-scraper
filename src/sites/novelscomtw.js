@@ -19,6 +19,8 @@
 // and a truncated watermark ("第一時間獲取最新章節，請訪問So" then ".") sits
 // mid-chapter.
 
+import { searchByUrl } from './common.js';
+
 const CHAPTER_PATH_RE = /^\/novels\/no[0-9a-z]+\/\d+(?:_\d+)?\.html$/i;
 const PAGE_OF_RE = /[（(]\s*(\d+)\s*\/\s*(\d+)\s*[）)]\s*$/;
 
@@ -166,6 +168,15 @@ export function makeSite(common) {
 }
 
 export const worlds = { decryptedHtml: 'main' };
+
+// Title search. Result links carry ?aid=<n>, which the book page doesn't need;
+// the author line reads "<author>  12 万字  2個月前".
+export const searchScript = 't';
+export async function search(ctx, { query }) {
+  const rows = await searchByUrl(ctx, `https://www.novels.com.tw/search/?searchkey=${encodeURIComponent(query)}&searchtype=all`,
+    { item: 'li.searchresult', link: 'a:has(h3)', author: 'p:has(.fa-user-circle-o)', latest: 'p:last-child a' });
+  return rows.map((r) => ({ ...r, url: r.url.replace(/\?.*$/, ''), author: r.author.split(' ')[0] }));
+}
 
 // Full chapter list from the book page. Position = fromChapter value.
 export async function readToc(ctx, { url }) {

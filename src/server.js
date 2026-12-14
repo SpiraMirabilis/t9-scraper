@@ -28,6 +28,7 @@ await app.register(swagger, {
       version: '0.2.0',
       description: 'Queue scrapes of raw web-novel chapters; poll the job; fetch the result. ' +
         `Supported sites: ${adapters.map((a) => a.name).join(', ')}. ` +
+        'POST /search looks a title up on those sites. ' +
         'POST /page fetches any other URL as rendered HTML or a screenshot. ' +
         '/nu/* drives NovelUpdates (search, our group\'s series list, posting releases and series).',
     },
@@ -53,6 +54,34 @@ app.addHook('onRequest', async (req, reply) => {
 // ---------------------------------------------------------------------------
 // Schemas
 // ---------------------------------------------------------------------------
+const PRIORITY_NAMES = { low: 0, normal: 100, high: 200 };
+const DEFAULT_PRIORITY = 100;
+const resolvePriority = (p) => {
+  if (p === undefined) return DEFAULT_PRIORITY;
+  if (typeof p === 'number' && Number.isFinite(p)) return p;
+  if (typeof p === 'string' && Object.hasOwn(PRIORITY_NAMES, p)) return PRIORITY_NAMES[p];
+  return null;
+};
+
+// Reject non-numeric/non-enum priority values (e.g. null, booleans, "50") before
+// AJV's coerceTypes can silently coerce them into numbers.
+app.addHook('preValidation', async (req, reply) => {
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body) &&
+      'priority' in req.body && resolvePriority(req.body.priority) === null) {
+    return reply.code(400).send({ error: 'priority must be a finite number, or "low", "normal", "high"' });
+  }
+});
+
+const prioritySchema = {
+  anyOf: [
+    { type: 'number' },
+    { type: 'string', enum: ['low', 'normal', 'high'] },
+  ],
+  default: DEFAULT_PRIORITY,
+  description: 'Higher runs first; a running job steps aside between pages when a higher-priority job is queued ' +
+    '(resuming later from its last captured page). Any number, or "low" (0), "normal" (100), "high" (200). Default: 100.',
+};
+
 const posInt = { type: 'integer', minimum: 1 };
 // Per-job notice target, on top of the global NOTIFY_URL (not part of dedupe).
 const notifyProps = {
@@ -72,17 +101,18 @@ const jobView = {
   additionalProperties: true,
   properties: {
     id: { type: 'string' },
-    kind: { type: 'string', enum: ['chapters', 'toc', 'page', 'nu'] },
-    priority: { type: 'string', enum: ['normal', 'low'] },
+    kind: { type: 'string', enum: ['chapters', 'toc', 'page', 'nu', 'search'] },
+    priority: { type: 'number', description: 'Higher runs first ("low" = 0, "normal" = 100, "high" = 200)' },
     site: { type: 'string' },
     status: { type: 'string', enum: ['queued', 'running', 'blocked', 'done', 'failed', 'cancelled'] },
     params: { type: 'object', additionalProperties: true },
     progress: {
       type: 'object', additionalProperties: true,
-      description: 'pages, chapters, chars, lastUrl, lastTitle, lastChapter, delayMs, engine; blockedAt/blockedUrl while blocked',
+      description: 'pages, chapters, chars, lastUrl, lastTitle, lastChapter, delayMs, engine; blockedAt/blockedUrl while blocked; ' +
+        'search jobs: site, sitesDone, sitesTotal',
     },
     vncUrl: { type: 'string', description: 'Only while blocked: where a human can solve the challenge' },
-    stopReason: { type: 'string', description: 'end | toChapter | maxChapters | stall | toc | page | the nu op | cancelled' },
+    stopReason: { type: 'string', description: 'end | toChapter | maxChapters | stall | toc | page | search | the nu op | cancelled' },
     error: { type: 'string' },
     deduped: { type: 'boolean', description: 'True when an identical active job was returned instead of a new one' },
     createdAt: { type: 'string' }, startedAt: { type: 'string' }, finishedAt: { type: 'string' },
@@ -101,17 +131,13 @@ const createJobSchema = {
     additionalProperties: false,
     properties: {
       url: { type: 'string', minLength: 1, description: 'Book page or chapter page; the site is chosen from it' },
-      fromChapter: { ...posInt, description: 'TOC position (twkan, wfxs, 69shuba, novel543, biquge, ixdzs, uukanshu, novelscomtw) or chapter number (52shuku, jpxs123, novellunar); same as a TOC entry\'s position' },
+      fromChapter: { ...posInt, description: 'TOC position (twkan, wfxs, 69shuba, novel543, biquge, ixdzs, uukanshu, novelscomtw, sto9) or chapter number (52shuku, jpxs123, novellunar); same as a TOC entry\'s position' },
       fromUrl: { type: 'string', minLength: 1, description: 'Exact chapter page to start at' },
       toChapter: { ...posInt, description: 'Inclusive; compared with the chapter number parsed from the title' },
       maxChapters: posInt,
       delayMs: { type: 'integer', minimum: 0, description: 'Raises the site pacing; never goes below its minDelayMs' },
       engine: { type: 'string', enum: engineNames, description: 'Browser engine for this job (default: the ENGINE setting)' },
-      priority: {
-        type: 'string', enum: ['normal', 'low'], default: 'normal',
-        description: 'low = backfill: runs when nothing normal is queued, and steps aside between pages ' +
-          'when a normal job arrives (resuming later from its last captured page)',
-      },
+      priority: prioritySchema,
       ...notifyProps,
     },
   },
@@ -129,6 +155,7 @@ const tocSchema = {
     properties: {
       url: { type: 'string', minLength: 1, description: 'Any page of the book' },
       engine: { type: 'string', enum: engineNames, description: 'Browser engine for this job (default: the ENGINE setting)' },
+      priority: prioritySchema,
       ...notifyProps,
     },
   },
@@ -151,8 +178,41 @@ const pageSchema = {
       waitMs: { type: 'integer', minimum: 0, maximum: 120_000, default: 0, description: 'Extra wait after load, before capturing' },
       fullPage: { type: 'boolean', default: true, description: 'screenshot: the whole scrollable page, not just the window' },
       engine: { type: 'string', enum: ['patchright'], description: 'Only patchright can capture arbitrary pages' },
-      priority: { type: 'string', enum: ['normal', 'low'], default: 'normal' },
+      priority: prioritySchema,
       ...notifyProps,
+    },
+  },
+  response: { 200: jobView, 202: jobView, 400: error },
+};
+
+const searchSchema = {
+  tags: ['search'],
+  summary: 'Queue a title search across the sites',
+  description: 'Looks a book up by title on every supported site (or only on `sites`), to find other sources ' +
+    'for it. Each site is asked in its own script: the title is converted between Simplified and Traditional ' +
+    'here, so one form is enough. Result: {names, queries: {simplified, traditional}, searchedAt, matches[], ' +
+    'sites[]}. sites[] has one entry per site: {site, status, query, searchUrl, exactCount, hits[]}, status ' +
+    'ok (searched; hits may be empty) | blocked (a challenge that did not clear; search jobs never wait for a ' +
+    'human) | failed (with error) | unsupported (the site has no search we can use). hits[] (at most 20, exact ' +
+    'titles first) are {title, author?, url, latest?, exact, authorMatch?}: exact means the title equals one of ' +
+    'names ignoring script, spaces and punctuation; authorMatch is there when author was given and the site ' +
+    'shows one. matches[] is every exact hit, with its site. A hit\'s url can go straight to POST /toc or ' +
+    'POST /jobs. Sites carry same-titled books by other authors, and spin-offs: check author and the TOC. ' +
+    'The job fails only when no site could be searched.',
+  body: {
+    type: 'object', required: ['names'], additionalProperties: false,
+    properties: {
+      names: {
+        type: 'array', minItems: 1, maxItems: 6, items: { type: 'string', minLength: 1, maxLength: 200 },
+        description: 'The untranslated title, in any form(s) you have. A hit matching any of them is exact',
+      },
+      author: { type: 'string', minLength: 1, maxLength: 100, description: 'Only used to flag hits (authorMatch) and order them' },
+      sites: {
+        type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1 },
+        description: 'Site names (as in GET /sites) to search; default: all of them',
+      },
+      engine: { type: 'string', enum: engineNames, description: 'Browser engine for this job (default: the ENGINE setting)' },
+      priority: prioritySchema,
     },
   },
   response: { 200: jobView, 202: jobView, 400: error },
@@ -161,11 +221,10 @@ const pageSchema = {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-const PRIORITY = { normal: 0, low: -1 };
 const view = (j, extra = {}) => ({
   id: j.id,
   kind: j.kind,
-  priority: j.priority < 0 ? 'low' : 'normal',
+  priority: j.priority,
   site: j.site,
   status: j.status,
   params: j.params,
@@ -186,6 +245,9 @@ const view = (j, extra = {}) => ({
 const dedupeKey = (kind, site, p) => {
   const canon = (u) => { try { const x = new URL(u); x.hash = ''; return x.href; } catch { return u; } };
   if (kind === 'nu') return `${kind}|${site}|${JSON.stringify(p, Object.keys(p).sort())}`;
+  if (kind === 'search') {
+    return `${kind}|${JSON.stringify([[...p.names].sort(), p.sites, p.author || '', p.engine || defaultEngine.name])}`;
+  }
   const k = kind === 'page'
     ? { url: canon(p.url), format: p.format, waitMs: p.waitMs, fullPage: p.fullPage, engine: p.engine }
     : { url: canon(p.url), fromChapter: p.fromChapter, fromUrl: p.fromUrl && canon(p.fromUrl),
@@ -199,9 +261,9 @@ const enqueue = (reply, kind, adapter, params) => {
   const key = dedupeKey(kind, adapter.name, params);
   const existing = jobs.findActive(key);
   if (existing) return reply.code(200).send(view(existing, { deduped: true }));
-  const { priority = 'normal', notifySecret, ...rest } = params;
+  const { priority, notifySecret, ...rest } = params;
   const job = jobs.create(crypto.randomUUID(), adapter.name, rest,
-    { kind, dedupeKey: key, priority: PRIORITY[priority], notifySecret });
+    { kind, dedupeKey: key, priority: resolvePriority(priority), notifySecret });
   kick();
   return reply.code(202).send(view(job));
 };
@@ -236,6 +298,21 @@ app.post('/page', { schema: pageSchema }, async (req, reply) => {
   if (!adapter) return reply.code(400).send({ error: 'url must be http(s)' });
   // Pinned rather than defaulted: the extension engine can't run page jobs.
   return enqueue(reply, 'page', adapter, { ...req.body, engine: 'patchright' });
+});
+
+app.post('/search', { schema: searchSchema }, async (req, reply) => {
+  const { names, author, sites, ...rest } = req.body;
+  const titles = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  if (!titles.length) return reply.code(400).send({ error: 'names are all blank' });
+  const unknown = (sites || []).filter((s) => !adapters.some((a) => a.name === s));
+  if (unknown.length) {
+    return reply.code(400).send({ error: `unknown site: ${unknown.join(', ')}`, supported: adapters.map((a) => a.name) });
+  }
+  // Kept in adapter order, whatever order they were asked for in.
+  const chosen = adapters.map((a) => a.name).filter((n) => !sites || sites.includes(n));
+  const who = (author || '').trim();
+  return enqueue(reply, 'search', { name: chosen.length === 1 ? chosen[0] : 'multi' },
+    { ...rest, names: titles, ...(who ? { author: who } : {}), sites: chosen });
 });
 
 // ---------------------------------------------------------------------------
@@ -492,7 +569,8 @@ app.get('/jobs/:id/result', {
   schema: {
     tags: ['jobs'], summary: 'Job result',
     description: 'chapters jobs: the export JSON (same shape as the TamperMonkey exports), partial for failed or ' +
-      'cancelled jobs and for jobs still running. toc jobs: the chapter list, once done. page jobs: the raw ' +
+      'cancelled jobs and for jobs still running. toc jobs: the chapter list, once done. search jobs: the ' +
+      'per-site hits, once done. page jobs: the raw ' +
       'capture (text/html or image/png), once done; X-Final-Url holds the URL after redirects.',
     params: idParams,
     querystring: {
@@ -509,6 +587,7 @@ app.get('/jobs/:id/result', {
   const started = j.startedAt || j.progress?.pages; // a yielded backfill is queued but has pages
   if (j.status === 'queued' && !started) return reply.code(409).send({ error: 'job has not started' });
   if (j.kind === 'toc' && !j.result) return reply.code(409).send({ error: `toc not available (status: ${j.status})` });
+  if (j.kind === 'search' && !j.result) return reply.code(409).send({ error: `no search result (status: ${j.status})` });
   if (j.kind === 'nu' && !j.result) return reply.code(409).send({ error: `no result (status: ${j.status})` });
   if (j.kind === 'page') {
     if (!j.result) return reply.code(409).send({ error: `page not captured (status: ${j.status})` });
@@ -558,8 +637,12 @@ app.delete('/jobs/:id', {
 });
 
 app.get('/sites', {
-  schema: { tags: ['ops'], summary: 'Effective per-site settings' },
-}, async () => allSiteSettings(adapters));
+  schema: { tags: ['ops'], summary: 'Effective per-site settings, and whether POST /search covers the site' },
+}, async () => {
+  const all = allSiteSettings(adapters);
+  for (const a of adapters) all[a.name].search = !!a.search;
+  return all;
+});
 
 app.get('/supported_sites', {
   schema: {

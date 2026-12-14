@@ -46,13 +46,13 @@ test('auth: token required except health and docs', async () => {
 
 test('openapi spec lists the routes', async () => {
   const spec = (await req('GET', '/docs/json')).body;
-  for (const p of ['/jobs', '/toc', '/jobs/{id}', '/jobs/{id}/result', '/jobs/{id}/retry', '/supported_sites', '/page']) assert.ok(spec.paths[p], p);
+  for (const p of ['/jobs', '/toc', '/jobs/{id}', '/jobs/{id}/result', '/jobs/{id}/retry', '/supported_sites', '/page', '/search']) assert.ok(spec.paths[p], p);
 });
 
 test('supported_sites: sorted domain list from the adapters', async () => {
   const r = await req('GET', '/supported_sites');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, ['52shuku.net', '69shuba.com', 'biquge.tw', 'ixdzs.hk', 'ixdzs.tw', 'ixdzs8.com', 'jpxs123.com', 'novel543.com', 'novellunar.com', 'novels.com.tw', 'twkan.com', 'uukanshu.cc', 'wfxs.tw']);
+  assert.deepEqual(r.body, ['52shuku.net', '69shuba.com', 'biquge.tw', 'ixdzs.hk', 'ixdzs.tw', 'ixdzs8.com', 'jpxs123.com', 'novel543.com', 'novellunar.com', 'novels.com.tw', 'sto9.com', 'twkan.com', 'uukanshu.cc', 'wfxs.tw']);
 });
 
 test('dedupe: identical active job is returned, different range is new', async () => {
@@ -116,16 +116,53 @@ test('engine: per-job choice is validated and part of dedupe', async () => {
   assert.equal((await req('POST', '/toc', { url: body.url, engine: 'extension' })).status, 202);
 });
 
-test('priority: low is recorded, and does not split dedupe', async () => {
+test('priority: strings and arbitrary numbers map to numeric priorities and do not split dedupe', async () => {
   const body = { url: 'https://www.69shuba.com/book/90412.htm', fromChapter: 1 };
   const a = await req('POST', '/jobs', { ...body, priority: 'low' });
   assert.equal(a.status, 202);
-  assert.equal(a.body.priority, 'low');
+  assert.equal(a.body.priority, 0);
   assert.equal(a.body.params.priority, undefined); // stored as job priority, not a scrape param
   const b = await req('POST', '/jobs', body);
   assert.equal(b.body.id, a.body.id);
   assert.equal(b.body.deduped, true);
-  assert.equal((await req('POST', '/jobs', { ...body, priority: 'urgent' })).status, 400);
+
+  // String aliases, default, and arbitrary numbers (including negative and decimals).
+  const cases = [
+    [undefined, 100],
+    ['normal', 100],
+    ['high', 200],
+    ['low', 0],
+    [0, 0],
+    [50, 50],
+    [250, 250],
+    [-10, -10],
+    [12.5, 12.5],
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const [input, want] = cases[i];
+    const payload = { url: `https://www.69shuba.com/book/${91000 + i}.htm`, ...(input === undefined ? {} : { priority: input }) };
+    const r = await req('POST', '/jobs', payload);
+    assert.equal(r.status, 202, `priority=${JSON.stringify(input)}`);
+    assert.equal(r.body.priority, want, `priority=${JSON.stringify(input)}`);
+    assert.equal(r.body.params.priority, undefined);
+    assert.equal((await req('GET', `/jobs/${r.body.id}`)).body.priority, want);
+  }
+
+  // Also supported on /page and /toc.
+  const pg = await req('POST', '/page', { url: 'https://example.com/prio-page', priority: 75 });
+  assert.equal(pg.status, 202);
+  assert.equal(pg.body.priority, 75);
+  assert.equal(pg.body.params.priority, undefined);
+  const tc = await req('POST', '/toc', { url: 'https://www.69shuba.com/book/92000.htm', priority: 'high' });
+  assert.equal(tc.status, 202);
+  assert.equal(tc.body.priority, 200);
+  assert.equal(tc.body.params.priority, undefined);
+
+  // Invalid priorities are rejected (including values AJV would otherwise coerce).
+  for (const bad of ['urgent', '', '50', null, true, false, {}]) {
+    const r = await req('POST', '/jobs', { url: 'https://www.69shuba.com/book/93000.htm', priority: bad });
+    assert.equal(r.status, 400, `expected 400 for priority=${JSON.stringify(bad)}`);
+  }
 });
 
 test('notifyUrl: validated and kept with the job params', async () => {
@@ -213,6 +250,40 @@ test('page: result is the raw capture with its content type', async () => {
   const gone = await req('GET', '/jobs/page-gone/result');
   assert.equal(gone.status, 410);
   assert.match(gone.body.error, /expired/);
+});
+
+test('search: queues one job for all sites or the ones named, dedupes, validates', async () => {
+  const all = await req('POST', '/search', { names: [' 我在精神病院學斬神 ', '我在精神病院學斬神'], author: ' 三九音域 ' });
+  assert.equal(all.status, 202);
+  assert.equal(all.body.kind, 'search');
+  assert.equal(all.body.site, 'multi');
+  assert.deepEqual(all.body.params.names, ['我在精神病院學斬神']);
+  assert.equal(all.body.params.author, '三九音域');
+  assert.ok(all.body.params.sites.includes('twkan') && all.body.params.sites.includes('novellunar'));
+  const again = await req('POST', '/search', { names: ['我在精神病院學斬神'], author: '三九音域', priority: 'low' });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.id, all.body.id);
+  assert.equal((await req('GET', `/jobs/${all.body.id}/result`)).status, 409);
+
+  const one = await req('POST', '/search', { names: ['默讀'], sites: ['ixdzs'] });
+  assert.equal(one.status, 202);
+  assert.equal(one.body.site, 'ixdzs');
+  // Asked-for order doesn't make a different job.
+  const two = await req('POST', '/search', { names: ['默讀'], sites: ['ixdzs', 'biquge'] });
+  assert.deepEqual(two.body.params.sites, ['biquge', 'ixdzs']);
+  assert.notEqual(two.body.id, one.body.id);
+  assert.equal((await req('POST', '/search', { names: ['默讀'], sites: ['biquge', 'ixdzs'] })).body.id, two.body.id);
+
+  const unknown = await req('POST', '/search', { names: ['默讀'], sites: ['ixdzs', 'nope'] });
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.body.error, /nope/);
+  assert.ok(unknown.body.supported.includes('ixdzs'));
+  for (const bad of [{}, { names: [] }, { names: [' '] }, { names: ['x'], sites: [] }, { names: ['x'], url: 'https://twkan.com/' }]) {
+    assert.equal((await req('POST', '/search', bad)).status, 400, JSON.stringify(bad));
+  }
+  const sites = (await req('GET', '/sites')).body;
+  assert.equal(sites.twkan.search, true);
+  assert.equal(sites.novellunar.search, false);
 });
 
 test('nu: search queues a nu job, dedupes, validates', async () => {

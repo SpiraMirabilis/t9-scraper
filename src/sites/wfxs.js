@@ -6,6 +6,8 @@
 //   /booklist/<book>.html         full TOC (#readerlists)
 //   /xiaoshuo/<book>/<chapter>/   reader page
 
+import { searchByUrl } from './common.js';
+
 const CHAPTER_PATH_RE = /^\/xiaoshuo\/\d+\/\d+\/?$/;
 
 export const name = 'wfxs';
@@ -110,6 +112,12 @@ export function makeSite(common) {
 }
 
 export const worlds = {};
+
+// Title search: fuzzy (hundreds of results), exact titles first.
+export const searchScript = 't';
+export const search = (ctx, { query }) =>
+  searchByUrl(ctx, `https://www.wfxs.tw/s.html?type=articlename&s=${encodeURIComponent(query)}`,
+    { item: '.result-card', link: 'a.book-title', author: '.author', latest: '.latest a' });
 
 // fromChapter = 1-based position in the full TOC.
 export async function resolveStart(ctx, { url, fromChapter, fromUrl }) {

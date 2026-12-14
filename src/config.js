@@ -44,6 +44,9 @@ export const config = {
   launchOnStart: env.LAUNCH_ON_START === '1',
 
   defaultDelayMs: int(env.DEFAULT_DELAY_MS, 2000),
+  // Chapters scraped per turn before a running job yields to another queued
+  // job of the same priority (different book/job). 0 disables mid-job slicing.
+  interleaveChapters: int(env.INTERLEAVE_CHAPTERS, 10),
   navTimeoutMs: int(env.NAV_TIMEOUT_MS, 60_000),
   challengeTimeoutMs: int(env.CHALLENGE_TIMEOUT_MS, 30 * 60_000),
   // Page-job captures (HTML / PNG files under <dataDir>/captures) are deleted

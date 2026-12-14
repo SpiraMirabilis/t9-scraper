@@ -29,6 +29,33 @@ globalThis.__scrInvoke = async ({ name, arg }) => {
       return null;
     },
     textOf(el) { return el ? (el.textContent || '').trim() : ''; },
+    // Search-result rows: one per `item`, its book link / author / latest
+    // chapter found by selector inside the row (see searchByUrl below).
+    searchRows({ item, link, author, latest }) {
+      const t = (el) => (el ? (el.textContent || '').replace(/\s+/g, ' ').trim() : '');
+      return [...document.querySelectorAll(item)].map((row) => {
+        const a = row.querySelector(link);
+        if (!a || !a.href) return null;
+        return {
+          title: t(a), url: a.href,
+          author: author ? t(row.querySelector(author)) : '',
+          latest: latest ? t(row.querySelector(latest)) : '',
+        };
+      }).filter(Boolean);
+    },
+    // Fill the site's own search form and submit it (the browser encodes the
+    // text in the page's charset). The submit runs after this call returns,
+    // so the navigation can't cut the call short and get it retried. Goes
+    // through the prototype: a button named "submit" shadows form.submit.
+    submitSearch({ form, field, query }) {
+      const f = document.querySelector(form);
+      const input = f && f.querySelector(`[name="${field}"]`);
+      if (!input) return false;
+      input.value = query;
+      setTimeout(() => HTMLFormElement.prototype.submit.call(f), 50);
+      return true;
+    },
+    bodyText() { return ((document.body && document.body.innerText) || '').trim().slice(0, 500); },
   };
 };
   const makeSite = function makeSite(common) {
@@ -52,6 +79,8 @@ globalThis.__scrInvoke = async ({ name, arg }) => {
   };
 
   return {
+    // The search page's own Turnstile is still up (see search below).
+    searchGate() { return !!document.getElementById('cfts'); },
     async capture() {
       let text = grabContent();
       for (let i = 0; !text && i < 3; i++) { // slow-load fallback only
