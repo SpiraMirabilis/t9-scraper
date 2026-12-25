@@ -11,10 +11,12 @@ import * as shuku52 from './shuku52.js';
 import * as jpxs123 from './jpxs123.js';
 import * as novelscomtw from './novelscomtw.js';
 import * as sto9 from './sto9.js';
+import { suduguu, sudugu520, deqixs } from './sudugu.js';
+import * as sto68 from './sto68.js';
 import * as generic from './generic.js';
 import * as novelupdates from './novelupdates.js';
 
-export const adapters = [twkan, wfxs, novellunar, shuba69, novel543, biquge, ixdzs, uukanshu, shuku52, jpxs123, novelscomtw, sto9, shuba69tw];
+export const adapters = [twkan, wfxs, novellunar, shuba69, novel543, biquge, ixdzs, uukanshu, shuku52, jpxs123, novelscomtw, sto9, shuba69tw, suduguu, sudugu520, deqixs, sto68];
 
 export const adapterFor = (url) => {
   let u;

@@ -52,7 +52,7 @@ test('openapi spec lists the routes', async () => {
 test('supported_sites: sorted domain list from the adapters', async () => {
   const r = await req('GET', '/supported_sites');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, ['52shuku.net', '69shuba.com', '69shuba.tw', 'biquge.tw', 'ixdzs.hk', 'ixdzs.tw', 'ixdzs8.com', 'jpxs123.com', 'novel543.com', 'novellunar.com', 'novels.com.tw', 'sto9.com', 'twkan.com', 'uukanshu.cc', 'wfxs.tw']);
+  assert.deepEqual(r.body, ['52shuku.net', '68sto.com', '69shuba.com', '69shuba.tw', 'biquge.tw', 'deqixs.org', 'ixdzs.hk', 'ixdzs.tw', 'ixdzs8.com', 'jpxs123.com', 'novel543.com', 'novellunar.com', 'novels.com.tw', 'sto9.com', 'sudugu520.com', 'suduguu.com', 'twkan.com', 'uukanshu.cc', 'wfxs.tw']);
 });
 
 test('dedupe: identical active job is returned, different range is new', async () => {
