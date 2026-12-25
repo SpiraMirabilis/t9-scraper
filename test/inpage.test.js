@@ -45,12 +45,14 @@ test('novelupdates bundle is valid, self-contained JS', () => {
   assert.doesNotThrow(() => new Function(`return (${invokerSource(adapterByName('novelupdates'))});`));
 });
 
-test('worlds: only twkan ensureVariant is main-world', () => {
+test('worlds: only methods that run page scripts are main-world', () => {
   const twkan = adapterByName('twkan');
   assert.equal(worldFor(twkan, 'capture'), 'isolated');
   assert.equal(worldFor(twkan, 'ensureVariant'), 'main');
   assert.equal(worldFor(twkan, 'nextLinkHref'), 'isolated');
   assert.equal(worldFor(twkan, 'common.isChallenged'), 'isolated');
+  assert.equal(worldFor(adapterByName('69shubatw'), 'tocPage'), 'main');
+  assert.equal(worldFor(adapterByName('69shubatw'), 'capture'), 'isolated');
   assert.equal(worldFor(adapterByName('wfxs'), 'capture'), 'isolated');
 });
 

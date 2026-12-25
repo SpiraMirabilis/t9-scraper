@@ -2,6 +2,7 @@ import * as twkan from './twkan.js';
 import * as wfxs from './wfxs.js';
 import * as novellunar from './novellunar.js';
 import * as shuba69 from './shuba69.js';
+import * as shuba69tw from './shuba69tw.js';
 import * as novel543 from './novel543.js';
 import * as biquge from './biquge.js';
 import * as ixdzs from './ixdzs.js';
@@ -13,7 +14,7 @@ import * as sto9 from './sto9.js';
 import * as generic from './generic.js';
 import * as novelupdates from './novelupdates.js';
 
-export const adapters = [twkan, wfxs, novellunar, shuba69, novel543, biquge, ixdzs, uukanshu, shuku52, jpxs123, novelscomtw, sto9];
+export const adapters = [twkan, wfxs, novellunar, shuba69, novel543, biquge, ixdzs, uukanshu, shuku52, jpxs123, novelscomtw, sto9, shuba69tw];
 
 export const adapterFor = (url) => {
   let u;

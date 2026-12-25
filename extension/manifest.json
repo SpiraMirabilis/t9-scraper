@@ -23,7 +23,8 @@
     "https://*.52shuku.net/*",
     "https://*.jpxs123.com/*",
     "https://*.novels.com.tw/*",
-    "https://*.sto9.com/*"
+    "https://*.sto9.com/*",
+    "https://*.69shuba.tw/*"
   ],
   "background": {
     "service_worker": "background.js"
